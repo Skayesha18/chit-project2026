@@ -12,145 +12,222 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 /* ---------- CHITS ---------- */
-app.get('/api/chits', (req, res) => {
-  res.json(db.prepare('SELECT * FROM chits ORDER BY id DESC').all());
+app.get('/api/chits', async (req, res) => {
+  try {
+    const result = await db.query('SELECT * FROM chits ORDER BY id DESC');
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-app.get('/api/chits/:id', (req, res) => {
-  const chit = db.prepare('SELECT * FROM chits WHERE id = ?').get(req.params.id);
-  if (!chit) return res.status(404).json({ error: 'Not found' });
-  
-  const members = db.prepare('SELECT * FROM members WHERE chit_id = ? ORDER BY id').all(chit.id);
-  const auctions = db.prepare('SELECT * FROM auctions WHERE chit_id = ? ORDER BY month_number').all(chit.id);
-  const payments = db.prepare('SELECT * FROM payments WHERE chit_id = ?').all(chit.id);
-  
-  let collected = 0, pending = 0, commission = 0, paidMembersCount = 0, unpaidMembersCount = 0;
-  let currentMaxMonth = auctions.length > 0 ? Math.max(...auctions.map(a => a.month_number)) : 1;
-  
-  payments.forEach(p => {
-    if (p.status === 'Paid') {
-      collected += p.amount;
-      if(p.month_number === currentMaxMonth) paidMembersCount++;
-    } else {
-      if(p.amount > 0) pending += p.amount;
-      if(p.month_number === currentMaxMonth) unpaidMembersCount++;
-    }
-  });
-  
-  auctions.forEach(a => commission += (a.owner_commission || 0));
+app.get('/api/chits/:id', async (req, res) => {
+  try {
+    const chitId = req.params.id;
+    const chitRes = await db.query('SELECT * FROM chits WHERE id = $1', [chitId]);
+    if (chitRes.rows.length === 0) return res.status(404).json({ error: 'Not found' });
+    
+    const membersRes = await db.query('SELECT * FROM members WHERE chit_id = $1 ORDER BY id', [chitId]);
+    const auctionsRes = await db.query('SELECT * FROM auctions WHERE chit_id = $1 ORDER BY month_number', [chitId]);
+    const paymentsRes = await db.query('SELECT * FROM payments WHERE chit_id = $1', [chitId]);
+    
+    let collected = 0, pending = 0, commission = 0, paidMembersCount = 0, unpaidMembersCount = 0;
+    const auctions = auctionsRes.rows;
+    const payments = paymentsRes.rows;
+    const currentMaxMonth = auctions.length > 0 ? Math.max(...auctions.map(a => a.month_number)) : 1;
+    
+    payments.forEach(p => {
+      if (p.status === 'Paid') {
+        collected += Number(p.amount);
+        if(p.month_number === currentMaxMonth) paidMembersCount++;
+      } else {
+        if(p.amount > 0) pending += Number(p.amount);
+        if(p.month_number === currentMaxMonth) unpaidMembersCount++;
+      }
+    });
+    
+    auctions.forEach(a => commission += Number(a.owner_commission || 0));
 
-  res.json({ 
-    ...chit, 
-    members, 
-    auctions, 
-    payments, 
-    stats: { collected, pending, commission, paidMembersCount, unpaidMembersCount } 
-  });
+    res.json({ 
+      ...chitRes.rows[0], 
+      members: membersRes.rows, 
+      auctions, 
+      payments, 
+      stats: { collected, pending, commission, paidMembersCount, unpaidMembersCount } 
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-app.post('/api/chits', (req, res) => {
+app.post('/api/chits', async (req, res) => {
   const { name, total_value, members_count, duration_months, auction_date } = req.body;
-  const info = db.prepare(`INSERT INTO chits (name, total_value, members_count, duration_months, auction_date) VALUES (?,?,?,?,?)`)
-    .run(name, total_value, members_count, duration_months, auction_date);
-  res.json({ id: info.lastInsertRowid });
+  try {
+    const result = await db.query(
+      `INSERT INTO chits (name, total_value, members_count, duration_months, auction_date) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [name, total_value, members_count, duration_months, auction_date]
+    );
+    res.json({ id: result.rows[0].id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-app.put('/api/chits/:id', (req, res) => {
-  const { name, total_value, members_count, duration_months, auction_date, status } = req.body;
-  db.prepare(`UPDATE chits SET name=?, total_value=?, members_count=?, duration_months=?, auction_date=?, status=? WHERE id=?`)
-    .run(name, total_value, members_count, duration_months, auction_date, status, req.params.id);
-  res.json({ ok: true });
-});
-
-app.delete('/api/chits/:id', (req, res) => {
-  db.prepare('DELETE FROM chits WHERE id = ?').run(req.params.id);
-  res.json({ ok: true });
+app.delete('/api/chits/:id', async (req, res) => {
+  try {
+    await db.query('DELETE FROM chits WHERE id = $1', [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 /* ---------- MEMBERS ---------- */
-app.post('/api/chits/:id/members', (req, res) => {
+app.post('/api/chits/:id/members', async (req, res) => {
   const { name, mobile, address, joining_date } = req.body;
-  const info = db.prepare(`INSERT INTO members (chit_id, name, mobile, address, joining_date) VALUES (?,?,?,?,?)`)
-    .run(req.params.id, name, mobile, address, joining_date);
-  res.json({ id: info.lastInsertRowid });
+  try {
+    const result = await db.query(
+      `INSERT INTO members (chit_id, name, mobile, address, joining_date) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [req.params.id, name, mobile, address, joining_date]
+    );
+    res.json({ id: result.rows[0].id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-app.put('/api/members/:id', (req, res) => {
-  const { name, mobile, address, joining_date } = req.body;
-  db.prepare(`UPDATE members SET name=?, mobile=?, address=?, joining_date=? WHERE id=?`)
-    .run(name, mobile, address, joining_date, req.params.id);
-  res.json({ ok: true });
+app.delete('/api/members/:id', async (req, res) => {
+  try {
+    await db.query('DELETE FROM members WHERE id = $1', [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-app.delete('/api/members/:id', (req, res) => {
-  db.prepare('DELETE FROM members WHERE id = ?').run(req.params.id);
-  res.json({ ok: true });
+/* ---------- AUCTIONS (Transaction Protected) ---------- */
+app.post('/api/chits/:id/auctions', async (req, res) => {
+  const chitId = req.params.id;
+  const { month_number, auction_date, total_chit_amount, auction_pata, owner_commission, katubadi, winner_name, winner_mobile, winner_amount, other_charges, notes } = req.body;
+  
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN'); // Start Transaction
+
+    await client.query(`
+      INSERT INTO auctions (chit_id, month_number, auction_date, total_chit_amount, auction_pata, owner_commission, katubadi, winner_name, winner_mobile, winner_amount, other_charges, notes)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      ON CONFLICT (chit_id, month_number) DO UPDATE SET
+        auction_date = EXCLUDED.auction_date, total_chit_amount = EXCLUDED.total_chit_amount,
+        auction_pata = EXCLUDED.auction_pata, owner_commission = EXCLUDED.owner_commission,
+        katubadi = EXCLUDED.katubadi, winner_name = EXCLUDED.winner_name, winner_mobile = EXCLUDED.winner_mobile,
+        winner_amount = EXCLUDED.winner_amount, other_charges = EXCLUDED.other_charges, notes = EXCLUDED.notes
+    `, [chitId, month_number, auction_date, total_chit_amount, auction_pata, owner_commission, katubadi, winner_name, winner_mobile, winner_amount, other_charges, notes]);
+
+    const membersRes = await client.query('SELECT id FROM members WHERE chit_id = $1', [chitId]);
+    for (const m of membersRes.rows) {
+      await client.query(`
+        INSERT INTO payments (chit_id, member_id, month_number, amount, status) VALUES ($1, $2, $3, 0, 'Not Paid')
+        ON CONFLICT (chit_id, member_id, month_number) DO NOTHING
+      `, [chitId, m.id, month_number]);
+    }
+
+    await client.query('COMMIT'); // Commit Transaction
+    res.json({ ok: true });
+  } catch (err) {
+    await client.query('ROLLBACK'); // Rollback on error
+    console.error("Auction Save Error:", err);
+    res.status(500).json({ error: err.message });
+  } finally {
+    client.release();
+  }
 });
 
-/* ---------- GLOBAL MEMBER SEARCH (No Auth) ---------- */
-app.get('/api/global-members/search', (req, res) => {
+/* ---------- PAYMENTS ---------- */
+app.put('/api/payments/:id', async (req, res) => {
+  const { amount, status, payment_date, payment_method, remarks } = req.body;
+  try {
+    const oldRes = await db.query('SELECT * FROM payments WHERE id = $1', [req.params.id]);
+    const old = oldRes.rows[0];
+
+    await db.query(`
+      UPDATE payments SET amount = $1, status = $2, payment_date = $3, payment_method = $4, remarks = $5 WHERE id = $6
+    `, [amount, status, payment_date, payment_method, remarks, req.params.id]);
+
+    await db.query(`
+      INSERT INTO audit_logs (table_name, record_id, action, old_value, new_value)
+      VALUES ('payments', $1, 'UPDATE', $2, $3)
+    `, [req.params.id, JSON.stringify(old), JSON.stringify(req.body)]);
+
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ---------- GLOBAL SEARCH ---------- */
+app.get('/api/global-members/search', async (req, res) => {
   try {
     const q = `%${req.query.q || ''}%`;
-    const members = db.prepare(`
+    const result = await db.query(`
       SELECT MIN(id) as id, name, mobile, address, COUNT(chit_id) as chits_joined
       FROM members
-      WHERE name LIKE ? OR mobile LIKE ? OR id LIKE ?
-      GROUP BY name, mobile
-    `).all(q, q, q);
+      WHERE name ILIKE $1 OR mobile ILIKE $1 OR CAST(id AS TEXT) LIKE $1
+      GROUP BY name, mobile, address
+    `, [q]);
 
-    members.forEach(m => {
-      const instances = db.prepare('SELECT chit_id FROM members WHERE name = ? AND mobile = ?').all(m.name, m.mobile);
-      m.schemes_details = instances.map(inst => {
-        const chit = db.prepare('SELECT name, total_value, duration_months, auction_date FROM chits WHERE id = ?').get(inst.chit_id);
-        if (!chit) return null;
-        return {
-          chit_name: chit.name,
-          chit_value: chit.total_value,
-          duration: chit.duration_months,
-          start_date: chit.auction_date
-        };
-      }).filter(Boolean);
-    });
+    const members = result.rows;
 
+    for (let m of members) {
+      const instances = await db.query('SELECT chit_id FROM members WHERE name = $1 AND mobile = $2', [m.name, m.mobile]);
+      m.schemes_details = [];
+      for (let inst of instances.rows) {
+        const chit = await db.query('SELECT name, total_value, duration_months, auction_date FROM chits WHERE id = $1', [inst.chit_id]);
+        if (chit.rows.length > 0) {
+          m.schemes_details.push({
+            chit_name: chit.rows[0].name,
+            chit_value: chit.rows[0].total_value,
+            duration: chit.rows[0].duration_months,
+            start_date: chit.rows[0].auction_date
+          });
+        }
+      }
+    }
     res.json(members);
   } catch (err) {
-    console.error("Search error:", err);
+    console.error(err);
     res.status(500).json({ error: 'Database search failed' });
   }
 });
 
-app.get('/api/global-members/:id', (req, res) => {
+app.get('/api/global-members/:id', async (req, res) => {
   try {
-    const base = db.prepare('SELECT * FROM members WHERE id = ?').get(req.params.id);
-    if(!base) return res.status(404).json({error: 'Member not found'});
+    const baseRes = await db.query('SELECT * FROM members WHERE id = $1', [req.params.id]);
+    if(baseRes.rows.length === 0) return res.status(404).json({error: 'Member not found'});
+    const base = baseRes.rows[0];
 
-    const allInstances = db.prepare('SELECT * FROM members WHERE name = ? AND mobile = ?').all(base.name, base.mobile);
+    const allInstances = await db.query('SELECT * FROM members WHERE name = $1 AND mobile = $2', [base.name, base.mobile]);
     
-    let totalPaid = 0;
-    let totalPending = 0;
-    let totalPaidMonths = 0;
-    let totalPendingMonths = 0;
+    let totalPaid = 0, totalPending = 0, totalPaidMonths = 0, totalPendingMonths = 0;
     const schemes = [];
 
-    allInstances.forEach(m => {
-      const chit = db.prepare('SELECT * FROM chits WHERE id = ?').get(m.chit_id);
-      if(!chit) return;
+    for (let m of allInstances.rows) {
+      const chitRes = await db.query('SELECT * FROM chits WHERE id = $1', [m.chit_id]);
+      if(chitRes.rows.length === 0) continue;
+      const chit = chitRes.rows[0];
       
-      const payments = db.prepare('SELECT * FROM payments WHERE member_id = ? ORDER BY month_number').all(m.id);
+      const paymentsRes = await db.query('SELECT * FROM payments WHERE member_id = $1 ORDER BY month_number', [m.id]);
+      const payments = paymentsRes.rows;
       
-      let schemePaid = 0;
-      let schemePending = 0;
-      let paidMonths = 0;
-      let pendingMonths = 0;
-      let lastPaymentDate = '-';
+      let schemePaid = 0, schemePending = 0, paidMonths = 0, pendingMonths = 0, lastPaymentDate = '-';
 
       payments.forEach(p => {
         if(p.status === 'Paid') {
-          schemePaid += p.amount;
+          schemePaid += Number(p.amount);
           paidMonths++;
           if(p.payment_date && p.payment_date > lastPaymentDate) lastPaymentDate = p.payment_date;
         } else if(p.amount > 0) {
-          schemePending += p.amount;
+          schemePending += Number(p.amount);
           pendingMonths++;
         }
       });
@@ -161,67 +238,22 @@ app.get('/api/global-members/:id', (req, res) => {
       totalPendingMonths += pendingMonths;
 
       schemes.push({
-        member_id: m.id,
-        chit_id: chit.id,
-        chit_name: chit.name,
-        chit_value: chit.total_value,
-        duration: chit.duration_months,
-        joining_date: m.joining_date,
-        paid: schemePaid,
-        pending: schemePending,
-        paidMonths,
-        pendingMonths,
-        lastPaymentDate,
-        payments
+        member_id: m.id, chit_id: chit.id, chit_name: chit.name, chit_value: chit.total_value,
+        duration: chit.duration_months, joining_date: m.joining_date, paid: schemePaid, pending: schemePending,
+        paidMonths, pendingMonths, lastPaymentDate, payments
       });
-    });
+    }
 
     res.json({
-      id: base.id,
-      name: base.name,
-      mobile: base.mobile,
-      address: base.address,
-      totalPaid,
-      totalPending,
-      totalPaidMonths,
-      totalPendingMonths,
-      schemes
+      id: base.id, name: base.name, mobile: base.mobile, address: base.address,
+      totalPaid, totalPending, totalPaidMonths, totalPendingMonths, schemes
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-/* ---------- AUCTIONS (Winner History) ---------- */
-app.post('/api/chits/:id/auctions', (req, res) => {
-  const chitId = req.params.id;
-  const { month_number, auction_date, total_chit_amount, auction_pata, owner_commission, katubadi, winner_name, winner_mobile, winner_amount, other_charges, notes } = req.body;
-
-  db.prepare(`INSERT INTO auctions (chit_id, month_number, auction_date, total_chit_amount, auction_pata, owner_commission, katubadi, winner_name, winner_mobile, winner_amount, other_charges, notes)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-    ON CONFLICT(chit_id, month_number) DO UPDATE SET
-      auction_date=excluded.auction_date, total_chit_amount=excluded.total_chit_amount,
-      auction_pata=excluded.auction_pata, owner_commission=excluded.owner_commission,
-      katubadi=excluded.katubadi, winner_name=excluded.winner_name, winner_mobile=excluded.winner_mobile,
-      winner_amount=excluded.winner_amount, other_charges=excluded.other_charges, notes=excluded.notes`)
-    .run(chitId, month_number, auction_date, total_chit_amount, auction_pata, owner_commission, katubadi, winner_name, winner_mobile, winner_amount, other_charges, notes);
-
-  const members = db.prepare('SELECT id FROM members WHERE chit_id = ?').all(chitId);
-  const stmt = db.prepare(`INSERT INTO payments (chit_id, member_id, month_number, amount, status) VALUES (?,?,?,0,'Not Paid') ON CONFLICT DO NOTHING`);
-  for (const m of members) stmt.run(chitId, m.id, month_number);
-
-  res.json({ ok: true });
-});
-
-/* ---------- PAYMENTS ---------- */
-app.put('/api/payments/:id', (req, res) => {
-  const { amount, status, payment_date, payment_method, remarks } = req.body;
-  db.prepare('UPDATE payments SET amount=?, status=?, payment_date=?, payment_method=?, remarks=? WHERE id=?')
-    .run(amount, status, payment_date, payment_method, remarks, req.params.id);
-  res.json({ ok: true });
-});
-
-// Fallback route to serve index.html
+// Fallback route
 app.use((req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
-app.listen(PORT, () => console.log(`🚀 MADINA CHITS running on http://localhost:${PORT}`));
+app.listen(PORT, '0.0.0.0', () => console.log(`🚀 MADINA CHITS running on port ${PORT}`));

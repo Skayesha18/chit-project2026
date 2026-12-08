@@ -1,81 +1,88 @@
-const Database = require('better-sqlite3');
-const path = require('path');
-const fs = require('fs');
+const { Pool } = require('pg');
+require('dotenv').config();
 
-const dataDir = path.join(__dirname, 'data');
-if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir);
+// If testing locally, put DATABASE_URL in a .env file.
+// On Render, this is automatically injected.
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_URL && !process.env.DATABASE_URL.includes('localhost') 
+    ? { rejectUnauthorized: false } 
+    : false
+});
 
-const db = new Database(path.join(dataDir, 'chitfund.db'));
-db.pragma('foreign_keys = ON');
+async function initDB() {
+  try {
+    const client = await pool.connect();
+    try {
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS chits (
+          id SERIAL PRIMARY KEY,
+          name VARCHAR(255) NOT NULL,
+          total_value NUMERIC NOT NULL,
+          members_count INTEGER NOT NULL,
+          duration_months INTEGER NOT NULL,
+          auction_date VARCHAR(50),
+          status VARCHAR(50) DEFAULT 'Active',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  username TEXT UNIQUE NOT NULL,
-  password TEXT NOT NULL
-);
+        CREATE TABLE IF NOT EXISTS members (
+          id SERIAL PRIMARY KEY,
+          chit_id INTEGER REFERENCES chits(id) ON DELETE CASCADE,
+          name VARCHAR(255) NOT NULL,
+          mobile VARCHAR(50),
+          address TEXT,
+          joining_date VARCHAR(50)
+        );
 
-CREATE TABLE IF NOT EXISTS chits (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL,
-  total_value REAL NOT NULL,
-  members_count INTEGER NOT NULL,
-  duration_months INTEGER NOT NULL,
-  auction_date TEXT,
-  status TEXT DEFAULT 'Active',
-  created_at TEXT DEFAULT CURRENT_TIMESTAMP
-);
+        CREATE TABLE IF NOT EXISTS auctions (
+          id SERIAL PRIMARY KEY,
+          chit_id INTEGER REFERENCES chits(id) ON DELETE CASCADE,
+          month_number INTEGER NOT NULL,
+          auction_date VARCHAR(50),
+          total_chit_amount NUMERIC,
+          auction_pata NUMERIC,
+          owner_commission NUMERIC,
+          katubadi NUMERIC,
+          winner_name VARCHAR(255),
+          winner_mobile VARCHAR(50),
+          winner_amount NUMERIC,
+          other_charges NUMERIC,
+          notes TEXT,
+          UNIQUE(chit_id, month_number)
+        );
 
-CREATE TABLE IF NOT EXISTS members (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  chit_id INTEGER NOT NULL,
-  name TEXT NOT NULL,
-  mobile TEXT,
-  address TEXT,
-  joining_date TEXT,
-  FOREIGN KEY (chit_id) REFERENCES chits(id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS auctions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  chit_id INTEGER NOT NULL,
-  month_number INTEGER NOT NULL,
-  auction_date TEXT,
-  total_chit_amount REAL,
-  auction_pata REAL,
-  owner_commission REAL,
-  katubadi REAL,
-  winner_name TEXT,
-  winner_mobile TEXT,
-  winner_amount REAL,
-  other_charges REAL,
-  notes TEXT,
-  UNIQUE(chit_id, month_number),
-  FOREIGN KEY (chit_id) REFERENCES chits(id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS payments (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  chit_id INTEGER NOT NULL,
-  member_id INTEGER NOT NULL,
-  month_number INTEGER NOT NULL,
-  amount REAL DEFAULT 0,
-  status TEXT DEFAULT 'Not Paid',
-  payment_date TEXT,
-  payment_method TEXT,
-  remarks TEXT,
-  UNIQUE(chit_id, member_id, month_number),
-  FOREIGN KEY (chit_id) REFERENCES chits(id) ON DELETE CASCADE,
-  FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
-);
-`);
-
-const bcrypt = require('bcryptjs');
-const row = db.prepare('SELECT COUNT(*) as c FROM users').get();
-if (row.c === 0) {
-  const hash = bcrypt.hashSync('admin123', 10);
-  db.prepare('INSERT INTO users (username, password) VALUES (?, ?)').run('admin', hash);
-  console.log('✅ Default admin created → username: admin | password: admin123');
+        CREATE TABLE IF NOT EXISTS payments (
+          id SERIAL PRIMARY KEY,
+          chit_id INTEGER REFERENCES chits(id) ON DELETE CASCADE,
+          member_id INTEGER REFERENCES members(id) ON DELETE CASCADE,
+          month_number INTEGER NOT NULL,
+          amount NUMERIC DEFAULT 0,
+          status VARCHAR(50) DEFAULT 'Not Paid',
+          payment_date VARCHAR(50),
+          payment_method VARCHAR(50),
+          remarks TEXT,
+          UNIQUE(chit_id, member_id, month_number)
+        );
+        
+        CREATE TABLE IF NOT EXISTS audit_logs (
+          id SERIAL PRIMARY KEY,
+          table_name VARCHAR(50),
+          record_id INTEGER,
+          action VARCHAR(50),
+          old_value TEXT,
+          new_value TEXT,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+      console.log("✅ PostgreSQL Database Connected & Tables Verified");
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.error("❌ Database Init Error:", err.message);
+  }
 }
 
-module.exports = db;
+initDB();
+module.exports = pool;
