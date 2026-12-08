@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Login - Chit Fund</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen flex items-center justify-center bg-slate-100">
+  <div class="bg-white p-8 rounded-2xl shadow-xl w-full max-w-sm">
+    <h1 class="text-2xl font-bold text-slate-800 mb-1">Chit Fund</h1>
+    <p class="text-sm text-slate-500 mb-6">Owner Login</p>
+    <input id="u" placeholder="Username" class="w-full mb-3 px-4 py-2 border rounded-lg" value="admin"/>
+    <input id="p" type="password" placeholder="Password" class="w-full mb-4 px-4 py-2 border rounded-lg" value="admin123"/>
+    <button onclick="login()" class="w-full bg-blue-700 hover:bg-blue-800 text-white py-2 rounded-lg font-semibold">Login</button>
+    <p id="err" class="text-red-500 text-sm mt-3"></p>
+  </div>
+  <script>
+    async function login() {
+      const r = await fetch('/api/login', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({username: u.value, password: p.value})
+      });
+      const d = await r.json();
+      if (d.token) { localStorage.setItem('token', d.token); location.href='/'; }
+      else err.textContent = d.error || 'Login failed';
+    }
+  </script>
+</body>
+</html>
